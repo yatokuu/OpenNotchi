@@ -91,10 +91,13 @@ struct AskCodexView: View {
 
             HStack(spacing: 7) {
                 Button(action: pickFiles) { Label("Add files", systemImage: "paperclip") }
-                Button(action: pasteAttachments) { Label("Paste photo/file", systemImage: "doc.on.clipboard") }
+                Button(action: attachLatestScreenshot) {
+                    Label("Last screenshot", systemImage: "camera.viewfinder")
+                }
+                .help("Attach the newest screenshot saved on this Mac")
+                Button(action: pasteAttachments) { Label("Paste clipboard", systemImage: "doc.on.clipboard") }
+                    .help("Attach a photo or file copied to the clipboard")
                 Spacer()
-                Text("Images and files stay attached to this prompt only")
-                    .font(.system(size: 9)).foregroundStyle(.tertiary)
             }
             .buttonStyle(.plain)
             .font(.system(size: 10))
@@ -126,32 +129,17 @@ struct AskCodexView: View {
             }
 
             HStack(alignment: .bottom, spacing: 8) {
-                TextEditor(text: $draft)
+                TextField("Paste or type a prompt…", text: $draft, axis: .vertical)
+                    .textFieldStyle(.plain)
                     .font(.system(size: 11.5))
-                    .scrollContentBackground(.hidden)
+                    .lineLimit(2...4)
                     .focused($focused)
+                    .onSubmit(submit)
                     .onPasteCommand(of: [.image, .fileURL]) { _ in pasteAttachments() }
                     .frame(minHeight: 42, maxHeight: 76)
                     .padding(5)
                     .background(RoundedRectangle(cornerRadius: 9).fill(.white.opacity(0.08)))
-                    .overlay(alignment: .topLeading) {
-                        if draft.isEmpty {
-                            Text("Paste or type a prompt…")
-                                .font(.system(size: 11.5))
-                                .foregroundStyle(.tertiary)
-                                .padding(10)
-                                .allowsHitTesting(false)
-                        }
-                    }
-                Button("Ask Codex") {
-                    let prompt = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard !prompt.isEmpty || !attachments.isEmpty else { return }
-                    guard chat.ask(prompt.isEmpty ? "Please examine the attached content." : prompt,
-                                   attachments: attachments) else { return }
-                    draft = ""
-                    attachments = []
-                    UserDefaults.standard.set("", forKey: "notchCodexDraft")
-                }
+                Button("Ask Codex", action: submit)
                 .buttonStyle(.borderedProminent)
                 .disabled(chat.isRunning || (draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && attachments.isEmpty))
             }
@@ -192,6 +180,24 @@ struct AskCodexView: View {
         } else {
             attachmentError = "The clipboard has no photo or file."
         }
+    }
+
+    private func attachLatestScreenshot() {
+        guard let url = LatestScreenshot.find() else {
+            attachmentError = "No saved screenshot found. You can still paste a photo from the clipboard."
+            return
+        }
+        addFile(url)
+    }
+
+    private func submit() {
+        let prompt = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !chat.isRunning, !prompt.isEmpty || !attachments.isEmpty else { return }
+        guard chat.ask(prompt.isEmpty ? "Please examine the attached content." : prompt,
+                       attachments: attachments) else { return }
+        draft = ""
+        attachments = []
+        UserDefaults.standard.set("", forKey: "notchCodexDraft")
     }
 
     private func pickFiles() {
@@ -236,6 +242,29 @@ struct AskCodexView: View {
         }
         attachments.append(CodexAttachment(name: name, data: data, isImage: true, fileExtension: "jpg"))
         attachmentError = nil
+    }
+}
+
+private enum LatestScreenshot {
+    static func find() -> URL? {
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let configured = UserDefaults(suiteName: "com.apple.screencapture")?.string(forKey: "location")
+        let directories = [configured.map { URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath) },
+                           home.appendingPathComponent("Desktop")].compactMap { $0 }
+        let candidates = directories.flatMap { directory in
+            (try? FileManager.default.contentsOfDirectory(at: directory,
+                includingPropertiesForKeys: [.creationDateKey], options: [.skipsHiddenFiles])) ?? []
+        }
+        return candidates.filter { url in
+            let name = url.lastPathComponent.lowercased()
+            let isScreenshot = name.hasPrefix("screenshot") || name.hasPrefix("screen shot")
+                || name.hasPrefix("снимок экрана")
+            return isScreenshot && ["png", "jpg", "jpeg", "heic"].contains(url.pathExtension.lowercased())
+        }.max { a, b in
+            let first = (try? a.resourceValues(forKeys: [.creationDateKey]))?.creationDate ?? .distantPast
+            let second = (try? b.resourceValues(forKeys: [.creationDateKey]))?.creationDate ?? .distantPast
+            return first < second
+        }
     }
 }
 
