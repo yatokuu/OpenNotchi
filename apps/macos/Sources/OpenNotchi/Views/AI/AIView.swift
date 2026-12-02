@@ -3,6 +3,7 @@ import SwiftUI
 /// The AI tab: agent status, usage per account, and Ask AI.
 struct AIView: View {
     enum Section: String, CaseIterable {
+        case codex = "Codex"
         case usage = "Quota & Accounts"
         case analytics = "Analytics"
         case agents = "Agents"
@@ -10,6 +11,7 @@ struct AIView: View {
 
         var icon: String {
             switch self {
+            case .codex: return "bubble.left.and.text.bubble.right"
             case .usage: return "chart.bar.xaxis"
             case .analytics: return "chart.xyaxis.line"
             case .agents: return "cpu"
@@ -21,7 +23,7 @@ struct AIView: View {
     @EnvironmentObject private var settings: AppSettings
     @EnvironmentObject private var agents: AgentMonitor
     @EnvironmentObject private var vm: NotchViewModel
-    @AppStorage("aiSection") private var section: Section = .usage
+    @AppStorage("aiSection") private var section: Section = .codex
 
     private var activeAgentCount: Int {
         agents.sessions.filter { $0.state == .working || $0.state == .needsYou }.count
@@ -106,6 +108,7 @@ struct AIView: View {
 
             Group {
                 switch section {
+                case .codex: AskCodexView()
                 case .usage: UsageSection()
                 case .analytics: AnalyticsSection()
                 case .agents: AgentsSection()
