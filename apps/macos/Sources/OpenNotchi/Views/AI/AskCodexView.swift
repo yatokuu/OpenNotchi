@@ -13,12 +13,10 @@ struct CodexAttachment: Identifiable {
 struct AskCodexView: View {
     @StateObject private var chat = NotchCodexChat.shared
     @Environment(\.notchAccent) private var accent
-    @State private var draft = ""
     @State private var attachments: [CodexAttachment] = []
     @State private var attachmentError: String?
     @State private var dropTargeted = false
     @EnvironmentObject private var vm: NotchViewModel
-    @FocusState private var focused: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -43,12 +41,20 @@ struct AskCodexView: View {
                         }
                         ForEach(chat.entries) { entry in
                             VStack(alignment: .leading, spacing: 5) {
-                                Text(entry.prompt)
+                                Text(String(entry.prompt.prefix(1_200)) + (entry.prompt.count > 1_200 ? "…" : ""))
                                     .font(.system(size: 11, weight: .medium))
                                     .textSelection(.enabled)
                                     .frame(maxWidth: .infinity, alignment: .leading)
                                     .padding(8)
                                     .background(RoundedRectangle(cornerRadius: 9).fill(accent.highlight.opacity(0.16)))
+                                if entry.prompt.count > 1_200 {
+                                    Button("Copy full prompt") {
+                                        NSPasteboard.general.clearContents()
+                                        NSPasteboard.general.setString(entry.prompt, forType: .string)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .font(.system(size: 10))
+                                }
                                 if let names = entry.attachmentNames, !names.isEmpty {
                                     Text(names.joined(separator: " · "))
                                         .font(.system(size: 10))
@@ -128,25 +134,10 @@ struct AskCodexView: View {
                 }
             }
 
-            HStack(alignment: .bottom, spacing: 8) {
-                TextField("Paste or type a prompt…", text: $draft, axis: .vertical)
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 11.5))
-                    .lineLimit(2...4)
-                    .focused($focused)
-                    .onSubmit(submit)
-                    .onPasteCommand(of: [.image, .fileURL]) { _ in pasteAttachments() }
-                    .frame(minHeight: 42, maxHeight: 76)
-                    .padding(5)
-                    .background(RoundedRectangle(cornerRadius: 9).fill(.white.opacity(0.08)))
-                Button("Ask Codex", action: submit)
-                .buttonStyle(.borderedProminent)
-                .disabled(chat.isRunning || (draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && attachments.isEmpty))
-            }
+            CodexComposer(isRunning: chat.isRunning, hasAttachments: !attachments.isEmpty,
+                          onSend: submit, onPasteAttachment: pasteAttachments)
         }
         .padding(.horizontal, 4)
-        .onAppear { draft = UserDefaults.standard.string(forKey: "notchCodexDraft") ?? "" }
-        .onChange(of: draft) { _, value in UserDefaults.standard.set(value, forKey: "notchCodexDraft") }
         .onDrop(of: [.fileURL, .image], isTargeted: $dropTargeted) { providers in
             for provider in providers {
                 if provider.canLoadObject(ofClass: URL.self) {
@@ -190,14 +181,13 @@ struct AskCodexView: View {
         addFile(url)
     }
 
-    private func submit() {
+    private func submit(_ draft: String) -> Bool {
         let prompt = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !chat.isRunning, !prompt.isEmpty || !attachments.isEmpty else { return }
+        guard !chat.isRunning, !prompt.isEmpty || !attachments.isEmpty else { return false }
         guard chat.ask(prompt.isEmpty ? "Please examine the attached content." : prompt,
-                       attachments: attachments) else { return }
-        draft = ""
+                       attachments: attachments) else { return false }
         attachments = []
-        UserDefaults.standard.set("", forKey: "notchCodexDraft")
+        return true
     }
 
     private func pickFiles() {
@@ -242,6 +232,53 @@ struct AskCodexView: View {
         }
         attachments.append(CodexAttachment(name: name, data: data, isImage: true, fileExtension: "jpg"))
         attachmentError = nil
+    }
+}
+
+/// Keeps large drafts from rebuilding the chat and writes them only after typing pauses.
+private struct CodexComposer: View {
+    let isRunning: Bool
+    let hasAttachments: Bool
+    let onSend: (String) -> Bool
+    let onPasteAttachment: () -> Void
+    @State private var draft = ""
+    @State private var saveTask: Task<Void, Never>?
+
+    var body: some View {
+        HStack(alignment: .bottom, spacing: 8) {
+            TextField("Paste or type a prompt…", text: $draft, axis: .vertical)
+                .textFieldStyle(.plain)
+                .font(.system(size: 11.5))
+                .lineLimit(2...4)
+                .onSubmit(submit)
+                .onPasteCommand(of: [.image, .fileURL]) { _ in onPasteAttachment() }
+                .frame(minHeight: 42, maxHeight: 76)
+                .padding(5)
+                .background(RoundedRectangle(cornerRadius: 9).fill(.white.opacity(0.08)))
+            Button("Ask Codex", action: submit)
+                .buttonStyle(.borderedProminent)
+                .disabled(isRunning || (draft.isEmpty && !hasAttachments))
+        }
+        .onAppear { draft = UserDefaults.standard.string(forKey: "notchCodexDraft") ?? "" }
+        .onChange(of: draft) { _, value in
+            saveTask?.cancel()
+            saveTask = Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(700))
+                guard !Task.isCancelled else { return }
+                UserDefaults.standard.set(value, forKey: "notchCodexDraft")
+            }
+        }
+        .onDisappear {
+            saveTask?.cancel()
+            UserDefaults.standard.set(draft, forKey: "notchCodexDraft")
+        }
+    }
+
+    private func submit() {
+        guard onSend(draft) else { return }
+        saveTask?.cancel()
+        draft = ""
+        UserDefaults.standard.set("", forKey: "notchCodexDraft")
     }
 }
 
