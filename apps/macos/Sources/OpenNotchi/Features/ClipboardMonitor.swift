@@ -22,7 +22,7 @@ struct ClipboardItem: Identifiable, Equatable {
 final class ClipboardMonitor: ObservableObject {
     @Published private(set) var items: [ClipboardItem] = []
 
-    private let maxItems = 15
+    private let maxItems = 30
     private let storageKey = "clipboardHistory"
     private let settings: AppSettings
     private let pasteboard = NSPasteboard.general
